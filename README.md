@@ -39,7 +39,6 @@ git checkout final-report
 python3 -m pip install -r requirements.txt
 make clones                            # clones the 7 systems into work/ (git history only, no analysis)
 python3 scripts/final_numbers.py --out gen
-paper/build.sh                         # the same, then builds paper/final-report.pdf (needs tectonic)
 ```
 
 `make clones` only clones; it does not rerun the analyzers or touch `raw/` and `out/`. The scripts
@@ -51,12 +50,12 @@ minutes.
 (the extra numbers, one `\newcommand` each), `gen/final-tables/*.tex`, `gen/km_category.pdf` and
 `gen/survival_systems.pdf`. It also runs `scripts/check_rq3.py`, `scripts/deletion_commits.py` and
 the test suite, and reads the stored (unrendered) run with `git show milestone-3-data:out/instances.csv`.
-The LaTeX source is in `paper/` (`final-report.tex`, `refs.bib`); it only `\input`s these files.
+The report's LaTeX only `\input`s these files, so no number in it is typed by hand.
 
 | In the report | Generated file | Data it is computed from |
 |---|---|---|
 | Numbers in the text | `gen/numbers.tex`, `gen/final.tex` | `out/`, `data/`, `results/` |
-| Fig. 1 (overview) | drawn in `paper/final-report.tex` | |
+| Fig. 1 (overview) | a diagram of the pipeline, drawn by hand | |
 | Table I (systems) | `gen/final-tables/systems.tex` | `data/repos.json`, `data/minor_dates.csv`, `out/instances.csv`, `results/render_comparison.csv` |
 | Table II (category map) | `gen/final-tables/catmap.tex` | `data/check_categories.csv` |
 | Table III (RQ1) | `gen/final-tables/rq1.tex` | `out/instances.csv`, `out/overlap_summary.csv` |
