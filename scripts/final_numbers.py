@@ -8,6 +8,7 @@ then adds what the final report needs on top of it:
   DIR/final.tex          one \\newcommand per extra number (names start with \\f)
   DIR/final-tables/*.tex table bodies (systems, category map, RQ1, RQ2, fix commits)
   DIR/km_category.pdf    Kaplan-Meier survival per category (removal as the event)
+  DIR/survival_systems.pdf  share of each system's first-tag instances present at every tag
 Reads out/, data/, results/ and runs scripts/check_rq3.py, scripts/deletion_commits.py and pytest.
 The report's LaTeX only \\input's these files, so no number in the report is typed by hand.
 """
@@ -24,12 +25,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CATS = ("security", "resource", "image", "hygiene")
 CAT_LABEL = {"security": "Security", "resource": "Resource", "image": "Image", "hygiene": "Hygiene"}
-SYSTEM_LABEL = {"argo-cd": "Argo CD", "flux2": "Flux (flux2)", "istio": "Istio Bookinfo",
+# One display name per system, used in every table and figure (data files keep the repository name).
+SYSTEM_LABEL = {"argo-cd": "Argo CD", "flux2": "Flux", "istio": "Bookinfo",
                 "kube-prometheus": "kube-prometheus", "microservices-demo": "Online Boutique",
                 "pipeline": "Tekton Pipelines", "serving": "Knative Serving"}
-SYSTEM_SHORT = {"argo-cd": "argo-cd", "flux2": "flux2", "istio": "istio",
-                "kube-prometheus": "kube-prometheus", "microservices-demo": "microservices-demo",
-                "pipeline": "pipeline", "serving": "serving"}
 ARTIFACT_CHECKS = {("kube-score", "pod-probes-identical")}  # same rule as report_numbers.py
 # Plain-words name of the smell a check reports, for the fix-commit table (both tools' names map here).
 SMELL_LABEL = {"default-service-account": "default service account",
@@ -219,7 +218,7 @@ def compute(skip_tests=False):
         n_rem = sum(int(r["removed"]) for r in rem)
         totals.update(base=len(base), surv=surv, rem=n_rem, dele=dele, fix=fix, art=art, intro=intro,
                       intro_new=intro_new)
-        body.append(f"{SYSTEM_SHORT[s]} & {len(base)} & {pct(surv, len(base))} & {n_rem} & {dele} & {fix} & "
+        body.append(f"{SYSTEM_LABEL[s]} & {len(base)} & {pct(surv, len(base))} & {n_rem} & {dele} & {fix} & "
                     f"{art} & {intro} ({intro_new})\\\\")
     body.append("\\midrule")
     body.append(f"All & {totals['base']} & {pct(totals['surv'], totals['base'])} & {totals['rem']} & "
@@ -280,7 +279,7 @@ def compute(skip_tests=False):
     for (repo, sha, _), v in shown:
         chk = ", ".join(sorted({SMELL_LABEL.get(c, c) for c in v["checks"]}))
         cat = "/".join(sorted(v["cats"]))
-        body.append(f"{SYSTEM_SHORT[repo]} & \\texttt{{{sha}}} & {v['n']} & {cat} & {chk}\\\\")
+        body.append(f"{SYSTEM_LABEL[repo]} & \\texttt{{{sha}}} & {v['n']} & {cat} & {chk}\\\\")
     if kp:
         n = sum(v["n"] for _, v in kp)
         chk = Counter()
@@ -304,6 +303,32 @@ def compute(skip_tests=False):
     m["NIntroSideEffect"] = str(sum(side.values()))
     m["NIntroSideEffectCommits"] = str(len(side))
     m["NTraceRows"] = str(len(trace))
+    m["NTracePersist"] = str(sum(t["transition"] == "persisted" for t in trace))
+
+    # RQ1 overlap over every object kind. out/overlap_summary.csv (Table III) keeps only kinds that
+    # kube-score analyzes; the pairs it drops (RBAC objects, ServiceMonitors) are kube-linter only.
+    smell = [r for r in inst if r["category"] != "other"]
+    tools = defaultdict(set)
+    for r in smell:
+        tools[(r["repo"], r["kind"], r["namespace"], r["name"], r["category"])].add(r["tool"])
+    shown = sum(int(r["linter_only"]) + int(r["score_only"]) + int(r["both"]) for r in rows("out/overlap_summary.csv"))
+    both = sum(len(t) == 2 for t in tools.values())
+    m["OvAllKinds"], m["OvAllKindsDropped"] = str(len(tools)), str(len(tools) - shown)
+    m["POvAllKinds"] = pct(both, len(tools))
+
+    # Category test on object-category pairs without Flux (its one deletion drives the curves)
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from report_numbers import chi_square, fmt_p
+    for rule, label in (("any", "Any"), ("all", "All")):
+        pairs = {}
+        for r in smell:
+            if r["presence"][0] == "1" and r["repo"] != "flux2":
+                k = (r["repo"], r["kind"], r["namespace"], r["name"], r["category"])
+                alive = r["presence"][-1] == "1"
+                pairs[k] = (pairs.get(k, False) or alive) if rule == "any" else (pairs.get(k, True) and alive)
+        x, pv, v, n = chi_square([(k[4], a) for k, a in pairs.items()])
+        m[f"ChiNoFlux{label}"], m[f"ChiNoFlux{label}P"], m[f"ChiNoFlux{label}V"] = f"{x:.1f}", fmt_p(pv), f"{v:.2f}"
+        m["ChiNoFluxN"] = str(n)
     draft = rows("results/rq3_rendered_traces_draft.csv")
     m["NDraftRows"] = str(len(draft))
     m["NDraftCommits"] = str(len({short_sha(r["commit_url"]) for r in draft}))
@@ -353,6 +378,9 @@ def compute(skip_tests=False):
         kappas.append(float(k))
     m["KappaMin"], m["KappaMax"] = f"{min(kappas):.2f}", f"{max(kappas):.2f}"
     m["NSheets"] = str(len(sheets))
+    # The AI-assisted sheets are not independent of the LLM rating: the closest agrees at this kappa.
+    m["KappaSheetLlmMax"] = max(kappa(f"results/category_validation_m4/{r}_vs_llm/category_agreement.json")[2]
+                                for r in ("rater1", "rater2", "rater3"))
 
     # category sensitivity: security fix rate under every sheet vs the best other category
     sens = rows("results/category_sensitivity.csv")
@@ -370,11 +398,11 @@ def compute(skip_tests=False):
             other_rates += [by_sheet[n][c][1] / by_sheet[n][c][0]
                             for c in ("resource", "image", "hygiene") if c in by_sheet[n] and by_sheet[n][c][0]]
         m[f"Sens{gname}N"] = str(len(names))
-        m[f"Sens{gname}SecMin"] = f"{min(sec_rates):.3f}"
-        m[f"Sens{gname}OtherMax"] = f"{max(other_rates):.3f}"
+        m[f"Sens{gname}SecMin"] = f"{100 * min(sec_rates):.1f}\\%"
+        m[f"Sens{gname}OtherMax"] = f"{100 * max(other_rates):.1f}\\%"
     cur = by_sheet["current_map"]["security"]
     m["SensSecBase"], m["SensSecFix"] = str(cur[0]), str(cur[1])
-    m["SensSecRate"] = f"{cur[1] / cur[0]:.3f}"
+    m["SensSecRate"] = f"{100 * cur[1] / cur[0]:.1f}\\%"
 
     # spot check
     spot = rows("data/spot_check.csv")
@@ -382,9 +410,9 @@ def compute(skip_tests=False):
     m["NSpotConfirmed"] = str(sum(r["confirmed"].strip().lower() in ("yes", "1", "true", "y") for r in spot))
 
     if not skip_tests:
-        out = run([sys.executable, "-m", "pytest", "-q"])
-        mm = re.search(r"(\d+) passed", out)
-        m["NTestsPassed"] = mm.group(1) if mm else "0"
+        # run() raises if any test fails. The count is not a report number: it depends on whether
+        # the analyzers are installed (three tests skip without them).
+        run([sys.executable, "-m", "pytest", "-q"])
     return m, tables
 
 
@@ -420,10 +448,57 @@ def km_figure(path_out):
     plt.close(fig)
 
 
+def systems_figure(path_out):
+    """Fig. 2: share of each system's first-tag instances present at every tag, in two panels so the
+    five systems that keep most of their smells do not overlap the two that lose many."""
+    import matplotlib
+    matplotlib.use("pdf")
+    import matplotlib.dates as mdates
+    import matplotlib.pyplot as plt
+    import matplotlib.ticker
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from survival import series
+    tags = defaultdict(list)
+    for v in rows("data/versions.csv"):
+        if v["valid"] == "1":
+            tags[v["repo"]].append(v["tag"])
+    when = {(r["repo"], r["tag"]): date.fromisoformat(r["minor_first_date"]) for r in rows("data/minor_dates.csv")}
+    inst = rows("out/instances.csv")
+    data = series(inst, tags)
+    n_first = Counter(r["repo"] for r in inst if r["category"] != "other" and r["presence"][0] == "1")
+    order = [r["name"] for r in json.loads((ROOT / "data/repos.json").read_text())["included"]]
+    low = [s for s in order if s in data and min(v for _, v in data[s]) < 85]
+    high = [s for s in order if s in data and s not in low]
+    # Okabe-Ito colours (colour-blind safe), plus a distinct marker per system for print.
+    colour = dict(zip(order, ["#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#000000"]))
+    marker = dict(zip(order, ["o", "s", "^", "D", "v", "P", "X"]))
+    plt.rcParams.update({"font.family": "serif", "font.size": 7, "pdf.fonttype": 42})
+    fig, axes = plt.subplots(2, 1, figsize=(3.45, 2.9), sharex=True, gridspec_kw={"height_ratios": [1.15, 1]})
+    for ax, group, ylim in ((axes[0], high, (70, 101)), (axes[1], low, (0, 105))):
+        for s in group:
+            xs = [when[(s, tags[s][i])] for i, _ in data[s]]
+            ax.plot(xs, [v for _, v in data[s]], "-", color=colour[s], marker=marker[s], markersize=2.6,
+                    linewidth=0.9, label=f"{SYSTEM_LABEL[s]} ({n_first[s]})")
+        ax.set_ylim(*ylim)
+        ax.grid(axis="y", color="#DDDDDD", linewidth=0.5)
+        for side in ("top", "right"):
+            ax.spines[side].set_visible(False)
+        ax.yaxis.set_major_formatter(matplotlib.ticker.FormatStrFormatter("%d"))
+        ax.legend(frameon=False, fontsize=5.8, loc="lower left", ncol=2 if len(group) > 2 else 1,
+                  handlelength=1.6, columnspacing=0.8, labelspacing=0.25, borderaxespad=0.2)
+    axes[0].set_ylabel("Present (%)")
+    axes[1].set_ylabel("Present (%)")
+    axes[1].xaxis.set_major_locator(mdates.YearLocator())
+    axes[1].xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
+    fig.tight_layout(pad=0.2, h_pad=0.4)
+    fig.savefig(path_out)
+    plt.close(fig)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--skip-tests", action="store_true", help="do not run pytest (NTestsPassed is left out)")
+    ap.add_argument("--skip-tests", action="store_true", help="do not run the test suite first")
     args = ap.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     subprocess.run([sys.executable, "scripts/report_numbers.py", "--out", str(args.out.resolve())],
@@ -438,7 +513,9 @@ def main(argv=None):
         (tdir / f"{name}.tex").write_text("% Generated by scripts/final_numbers.py. Do not edit.\n"
                                           + "\n".join(body) + "\n")
     km_figure(args.out / "km_category.pdf")
-    print(f"wrote final.tex ({len(m)} values), {len(tables)} tables and km_category.pdf to {args.out}")
+    systems_figure(args.out / "survival_systems.pdf")
+    print(f"wrote final.tex ({len(m)} values), {len(tables)} tables, km_category.pdf and "
+          f"survival_systems.pdf to {args.out}")
 
 
 if __name__ == "__main__":
