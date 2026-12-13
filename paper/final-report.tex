@@ -1,0 +1,775 @@
+\documentclass[conference]{IEEEtran}
+\usepackage{etoolbox}
+\makeatletter\patchcmd{\abstract}{---}{:\ }{}{\errmessage{abstract patch failed}}\patchcmd{\IEEEkeywords}{---}{:\ }{}{\errmessage{keywords patch failed}}\makeatother
+\usepackage{fontspec}
+\setmainfont{texgyretermes}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+\setmonofont{texgyrecursor}[Extension=.otf, UprightFont=*-regular, BoldFont=*-bold, ItalicFont=*-italic, BoldItalicFont=*-bolditalic]
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage[hyphens]{url}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,backgrounds}
+\usepackage[hidelinks]{hyperref}
+\input{gen/numbers.tex}
+\input{gen/final.tex}
+\newcommand{\repourl}{https://github.com/Rohan-Muslekar/kube-smell-tracker}
+\newcommand{\repo}{\url{\repourl}}
+\newcommand{\pr}[1]{\href{\repourl/pull/#1}{\##1}}
+\makeatletter\newcommand{\tablebody}[1]{\@@input gen/final-tables/#1.tex }\makeatother
+\newcommand{\finaltag}{\texttt{final-report}}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcommand{\answer}[2]{\par\smallskip\noindent\fbox{\parbox{\dimexpr\columnwidth-2\fboxsep-2\fboxrule\relax}{\small\textbf{Answer to RQ#1.} #2}}\par\smallskip}
+\newcommand{\para}[1]{\smallskip\noindent\textit{#1}\ }
+\renewcommand{\topfraction}{0.9}\renewcommand{\dbltopfraction}{0.9}
+\renewcommand{\textfraction}{0.07}\renewcommand{\floatpagefraction}{0.8}\renewcommand{\dblfloatpagefraction}{0.8}
+\setcounter{topnumber}{3}\setcounter{dbltopnumber}{3}\setcounter{totalnumber}{5}
+
+\begin{document}
+\sloppy
+
+\title{Tracking the Lifecycle of Kubernetes Configuration Smells Across Versions}
+
+\author{\IEEEauthorblockN{Rohan Muslekar, Ankit Suman, Yasaminzahra Valitabar, Bayan Sayyadifar, Seyedeh Rojan Razavi}
+\IEEEauthorblockA{Group 4, ENGR 5570G Software Maintenance and Evolution, Ontario Tech University, Oshawa, Canada\\
+101006689, 101041764, 101001242, 101035809, 101001141}}
+
+\maketitle
+
+\begin{abstract}
+Kubernetes manifests are versioned and released together with the software they deploy, and static
+analyzers such as kube-linter and kube-score flag configuration smells in them: settings that work but
+make failures or attacks more likely. Studies of such smells count them at one point in time, so little
+is known about what happens to a smell after an analyzer reports it. In this paper, we follow every
+kube-linter and kube-score smell instance in the manifests of \nRepos{} open-source projects across
+\nVersions{} minor releases published between \fFirstStudyYear{} and 2026. We render Kustomize
+configurations before analysis, track each instance by its object and check, and use an inventory of
+all objects to separate smells that were fixed from smells whose object was deleted. Smells are sticky:
+\pSurvivors{} of the \nBaseline{} instances present at a project's first studied release are still
+present at its last, and no removed smell comes back. Of the \nRemoved{} removals, \nRemovedGone{}
+(\pRemovedGone) are object deletions made by \fNDeletionCommits{} commits, and only \nRealFixes{} are
+fixes, made by \fNFixCommits{} commits; \nRealFixSecurity{} of them are security smells. New smells on
+existing objects come mostly from commits made for other reasons, including a security fix:
+\fNIntroSideEffect{} of \fNIntroExisting{} came from \fNIntroSideEffectCommits{} such commits. The two
+analyzers agree on only \pOverlapBoth{} of the object and category pairs they flag, and analyzing
+unrendered files would have made fixes look as common as deletions when counted per object and
+category. Counting warnings over releases therefore overstates cleanup; studies and CI checks
+should render manifests, track instances, and not rely on a single analyzer.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Kubernetes, configuration smells, infrastructure as code, software evolution, static analysis, survival analysis
+\end{IEEEkeywords}
+
+% =====================================================================================
+\section{Introduction}
+
+Kubernetes has become the common way to run containerized services, and the configuration that
+describes a deployment lives in YAML manifests next to the code~\cite{burns2016borg}. These manifests
+are reviewed, versioned and released like any other source file. They also carry risk. A container
+that runs as root, a missing memory limit or a service account that can read every secret does not
+stop a deployment from working, but it makes an outage or an attack more likely. Rahman et al.\ found
+1,051 security misconfigurations in 2,039 open-source Kubernetes manifests~\cite{rahman2023k8s}, and
+similar smells are common in Puppet, Ansible and Chef
+scripts~\cite{sharma2016config,rahman2019sins,rahman2021ansiblechef}.
+
+Static analyzers are the usual answer. Tools such as kube-linter~\cite{kubelinter} and
+kube-score~\cite{kubescore} read a manifest and report each setting that matches one of their checks.
+Projects run them in CI, and researchers use them to measure how common a smell is. A count, however,
+says nothing about what happens next. When the number of warnings drops between two releases, the
+smells may have been fixed, or the objects that carried them may have been deleted, or the analyzer may
+simply have stopped reporting them. Work on source code shows that this difference matters: code smells
+and static analysis warnings often disappear because the code around them changes or goes away, not
+because a developer fixed them~\cite{tufano2017smell,marcilio2019sonarqube}. To the best of our
+knowledge, no study has followed individual Kubernetes configuration smells from release to release.
+
+In this paper, we study the lifecycle of configuration smells in the Kubernetes manifests of
+\nRepos{} open-source projects, Argo CD, Flux, Istio's Bookinfo sample, kube-prometheus, Online
+Boutique, Tekton Pipelines and Knative Serving, across all \nVersions{} minor releases published
+between late \fFirstStudyYear{} and 2026. We render each release, run both analyzers at pinned
+versions, give every smell instance a stable identity, and record the objects present at every
+release so that a disappearing smell can be classified as a fix or a deletion. We ask three research
+questions:
+
+\begin{itemize}
+\item \textbf{RQ1:} Which smells occur, and do the two analyzers flag the same ones? We count smell
+instances per category and compare the tools per object and category.
+\item \textbf{RQ2:} Do smells persist, and are removed smells fixed or deleted? We follow every
+instance over all releases and check each removal against an inventory of objects.
+\item \textbf{RQ3:} Which changes make smells appear and disappear? We trace fixes and new smells to
+the commits that caused them.
+\end{itemize}
+
+We find that smells are sticky. Of the smell instances present at a project's first studied release,
+\pSurvivors{} are still there at its last, and none of the removed instances returns. Most removals
+(\pRemovedGone) happen because an object is deleted. The \nRealFixes{} fixes come from
+\fNFixCommits{} commits; most change security settings, but the largest is a refactoring that was not
+aimed at the warnings. New smells on existing objects come mostly from commits made for other
+reasons. The two analyzers see different smells, and whether
+manifests are rendered changes one of the conclusions.
+
+This paper makes four contributions:
+\begin{itemize}
+\item a dataset of \nInstances{} tracked smell instances (\nInstancesAll{} with the \emph{other}
+category) over \nVersions{} releases, with the
+pipeline that rebuilds it from the release tags and a CI job that fails if any output changes;
+\item an account of how long configuration smells survive and why they disappear, separating fixes
+from deletions with an object inventory and survival analysis;
+\item a commit-level explanation of every fix and every smell introduced on an existing object
+(\fNCandidateFixes{} candidate fixes and \fNIntroExisting{} introductions, each linked to its
+commit);
+\item evidence that two analysis choices, rendering and the choice of analyzer, change what a study of
+configuration smells concludes.
+\end{itemize}
+
+Section~\ref{sec:background} introduces the concepts we rely on and the related work.
+Section~\ref{sec:design} describes the study design, Section~\ref{sec:results} answers the research
+questions, and Section~\ref{sec:discussion} discusses what the results mean for maintainers,
+researchers and tool builders. Section~\ref{sec:threats} covers the threats to validity, and
+Section~\ref{sec:conclusion} concludes.
+
+% =====================================================================================
+\section{Background and Related Work}\label{sec:background}
+
+\subsection{Kubernetes manifests and their analyzers}
+
+A Kubernetes manifest is a YAML document that declares one or more objects, for example a
+\texttt{Deployment} that runs containers, a \texttt{Service} that exposes them, or a
+\texttt{RoleBinding} that grants permissions. Many projects keep a base set of manifests and adapt it
+with Kustomize, which combines a base with overlays and patches; the YAML that reaches a cluster only
+exists after \texttt{kubectl kustomize} renders it. Patch fragments in the repository are therefore not
+complete objects, and analyzing them as files can produce misleading results.
+
+We use two open-source analyzers. kube-linter reports a check as failed or passed for each object.
+kube-score grades each check OK, WARNING or CRITICAL and also has checks that look across objects, for
+instance whether a \texttt{Deployment} is selected by a \texttt{NetworkPolicy}. The two tools name the
+same problem differently: a container with a writable root file system is
+\path{no-read-only-root-fs} in kube-linter and
+\path{container-security-context-readonlyrootfilesystem} in kube-score.
+
+We use the following terms throughout. A \emph{smell instance} is one check flagged on one object by one
+tool. The \emph{first tag} and \emph{last tag} are the first and last releases of a project in our
+study. An instance \emph{survives} if it is present at the last tag. A \emph{removal} is the event of an
+instance being present at one release and absent at the next; an \emph{introduction} is the opposite
+event, and a \emph{reappearance} is an introduction of an instance that was removed before. A removal
+is a \emph{deletion} if its object is gone from the manifests at the next release and a
+\emph{candidate fix} if the object is still there. Some candidate fixes are \emph{analyzer artifacts}:
+the warning disappears because of how the analyzer works, not because the configuration changed. We
+call the remaining candidate fixes \emph{fixes}.
+
+\subsection{Configuration and infrastructure-as-code smells}
+
+Sharma et al.\ proposed a catalogue of 13 implementation and 11 design configuration smells for
+Puppet and detected them in 4,621 repositories~\cite{sharma2016config}. Rahman et al.\ identified seven security smells in Puppet scripts,
+found 21,201 occurrences in 15,232 scripts, and observed that a hard-coded secret can persist for as
+long as 98 months, with a median lifetime of 20 months~\cite{rahman2019sins}. They later replicated the
+catalogue for Ansible and Chef~\cite{rahman2021ansiblechef}, and Schwarz et al.\ showed that code smells
+carry over to Chef cookbooks~\cite{schwarz2018iacsmells}. Saavedra and Ferreira's GLITCH detects nine
+security smells in Ansible, Chef and Puppet through one intermediate representation, with higher
+precision and recall than earlier detectors~\cite{saavedra2022glitch}. For Kubernetes, Shamim et al.\
+derived 11 security practices from 104 Internet artifacts~\cite{shamim2020xi}, Rahman et al.\ studied
+security misconfigurations in open-source manifests~\cite{rahman2023k8s}, and Bose et al.\ found that
+only 0.79\% of 5,193 commits in manifest repositories were labelled as security-related, which suggests
+that security defects are under-reported~\cite{bose2021underreported}. Container images have their own
+line of work. Cito et al.\ found that 28.6\% of the quality issues in over 70,000 Dockerfiles come from
+missing version pinning~\cite{cito2017docker}, Eng and Hindle found that Dockerfile smells decline only
+slowly over time~\cite{eng2021dockerfiles}, and Rosa et al.\ studied how developers fix
+them~\cite{rosa2024dockerfile}. Zerouali et al.\ examined Helm charts and their outdated and vulnerable
+images~\cite{zerouali2023helm}. Practitioners, for their part, report that infrastructure-as-code tools
+give little support for maintaining such code~\cite{guerriero2019iac}. Most of these studies count smells
+in a snapshot or in totals per release. Unlike them, we follow each smell instance through every
+release and ask whether it was fixed or deleted.
+
+\subsection{The lifecycle of smells and warnings}
+
+What happens to a smell after it appears has been studied for source code. Chatzigeorgiou and Manakos
+asked whether code smells vanish through targeted refactoring or as a side effect of other
+changes~\cite{chatzigeorgiou2010evolution}, and Peters and Zaidman found that developers were aware of
+smells but rarely refactored them~\cite{peters2012lifespan}. In 200 projects, Tufano et al.\ found that
+80\% of code smells survive, and that only 9\% of the removed ones are removed by
+refactoring~\cite{tufano2017smell}. Static analysis warnings follow a similar pattern. Spacco et al.\
+showed how to match a warning across versions to see where it is introduced and how long it
+persists~\cite{spacco2006tracking}. Kim and Ernst found that only 6--9\% of warnings were removed by
+bug-fix changes, while about 90\% remained or disappeared in other changes~\cite{kim2007warnings}, and
+Marcilio et al.\ found that only 13\% of 421,976 SonarQube issues were resolved~\cite{marcilio2019sonarqube}.
+Digkas et al.\ showed that a few issue types account for most of the technical debt that Apache
+developers repay~\cite{digkas2018apache}. Self-admitted technical debt behaves alike: Potdar and Shihab
+found that only 26.3--63.5\% of it is removed after it is introduced~\cite{potdar2014satd}, and Maldonado
+et al.\ studied who removes it and how long it lasts~\cite{maldonado2017satdremoval}. We borrow the
+instance-tracking idea from this work and apply it to configuration. Unlike these studies, we check
+every disappearance against an inventory of objects, because in configuration a whole object, with all
+of its smells, is often deleted at once.
+
+\subsection{Analyzer disagreement}
+
+Static analysis tools often disagree. Lenarduzzi et al.\ compared six tools on the same Java projects
+and found little agreement between them~\cite{lenarduzzi2023sat}, and Habib and Pradel found that
+three static bug detectors are mostly complementary and together miss most of 594 known
+bugs~\cite{habib2018bugs}. Developers name false positives and
+the way warnings are presented as barriers to using such tools~\cite{johnson2013sat}, and once a
+project configures a tool, the configuration rarely changes~\cite{beller2016sat}. We measure
+agreement between two Kubernetes analyzers at the level of objects and smell categories, because their
+check names do not match one to one.
+
+% =====================================================================================
+\section{Study Design}\label{sec:design}
+
+Fig.~\ref{fig:overview} gives an overview of the study. A collection step clones each project,
+renders every release tag and runs both analyzers; an offline analysis step turns the reports into
+tracked smell instances and the tables behind each research question.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, font=\scriptsize, minimum height=1.0cm, inner sep=3pt, text width=2.55cm},
+  rq/.style={draw, fill=black!6, rounded corners=2pt, align=left, font=\scriptsize, inner sep=2.5pt, text width=4.3cm},
+  arr/.style={-{Stealth[length=4pt]}, semithick},
+  lab/.style={font=\scriptsize\itshape, text=black!65}]
+\node[box] (repos) {\nRepos{} projects,\\ \nVersions{} release tags\\ (\texttt{data/repos.json})};
+\node[box, right=0.45cm of repos] (render) {Render Kustomize with\\ \texttt{kubectl}, or read\\ plain YAML as it is};
+\node[box, right=0.45cm of render] (lint) {Run kube-linter 0.8.3\\ and kube-score 1.20.0};
+\node[box, right=0.45cm of lint] (inv) {Record every object\\ (object inventory)};
+\node[box, right=0.45cm of inv] (raw) {Commit reports and\\ inventories to \texttt{raw/}};
+\node[box, below=1.2cm of repos] (norm) {Normalize findings;\\ map \nMappedChecks{} checks to\\ 4 categories and other};
+\node[box, right=0.45cm of norm] (track) {Track each smell\\ instance across tags\\ (presence string)};
+\node[box, right=0.45cm of track] (classify) {Classify removals:\\ fix, deletion or\\ analyzer artifact};
+\node[box, right=0.45cm of classify] (git) {Trace fixes and\\ introductions\\ to commits};
+\node[rq, right=0.6cm of git, yshift=0.78cm] (rq1) {\textbf{RQ1} categories, tools, overlap};
+\node[rq, right=0.6cm of git] (rq2) {\textbf{RQ2} survival, removal causes};
+\node[rq, right=0.6cm of git, yshift=-0.78cm] (rq3) {\textbf{RQ3} commits behind changes, cases};
+\draw[arr] (repos) -- (render); \draw[arr] (render) -- (lint); \draw[arr] (lint) -- (inv); \draw[arr] (inv) -- (raw);
+\draw[arr] (raw.south) -- ++(0,-0.3) -| (norm.north);
+\draw[arr] (norm) -- (track); \draw[arr] (track) -- (classify); \draw[arr] (classify) -- (git);
+\draw[arr] (git.east) -- ++(0.3,0) |- (rq1.west);
+\draw[arr] (git.east) -- (rq2.west);
+\draw[arr] (git.east) -- ++(0.3,0) |- (rq3.west);
+\begin{scope}[on background layer]
+\node[fit=(repos)(raw), draw=black!35, dashed, rounded corners=3pt, inner sep=4pt] (c1) {};
+\node[fit=(norm)(git), draw=black!35, dashed, rounded corners=3pt, inner sep=4pt] (c2) {};
+\end{scope}
+\node[lab, anchor=south west] at (c1.north west) {Collection: \texttt{collect.sh}, needs the network};
+\node[lab, anchor=north west] at (c2.south west) {Analysis: \texttt{python3 -m kst}, offline; CI rebuilds \texttt{out/} on every pull request and fails on any change};
+\end{tikzpicture}
+\caption{Overview of the study. Collection renders and analyzes every release tag and commits the raw
+reports; the offline analysis tracks each smell instance and produces the results for RQ1--RQ3.}
+\label{fig:overview}
+\end{figure*}
+
+\subsection{Subject systems and releases}
+
+We looked for open-source projects that keep plain Kubernetes YAML in their repository, have at least
+500 stars and commits in the last six months, and have at least five release tags spanning a year or
+more. Projects that ship only Helm charts were left out, because rendering a chart needs a choice of
+values that the project does not fix. Four candidates failed these criteria and are listed with the
+reason in \texttt{data/repos.json}: cert-manager and linkerd2 ship only Helm charts, ingress-nginx is
+archived, and opentelemetry-demo removed its plain manifest in its 3.x releases. Table~\ref{tab:systems} lists the \nRepos{} projects. They
+include two control planes for continuous delivery (Argo CD and Flux), two Kubernetes-native platforms
+(Tekton Pipelines and Knative Serving), a monitoring stack (kube-prometheus) and two sample
+applications (Bookinfo, from the Istio repository, and Online Boutique, from the
+\texttt{microservices-demo} repository). We use these names throughout.
+
+For each project we took the latest patch of every minor release first published between
+2022-10-22 and 2026-10-22, \nVersions{} tags in total, from \fNTagsMin{} for Online Boutique to
+\fNTagsMax{} for Tekton Pipelines. The tag list is frozen in \texttt{data/repos.json}, and
+\texttt{data/versions.csv} records the commit of every tag. Because a project can publish a patch of
+an old minor years after the minor itself, we date each tag by the release of its minor version
+(x.y.0); the longest history covers \fSpanMaxYears{} years.
+
+\begin{table}[t]
+\caption{Subject systems: manifest type, release tags studied, years covered (by x.y.0 date), smell instances present at the first tag, and all tracked smell instances. Online Boutique has had no new minor release since v0.10 (2024)}
+\label{tab:systems}
+\centering\scriptsize\setlength{\tabcolsep}{2.2pt}
+\begin{tabular}{@{}llrllrr@{}}
+\toprule
+System & Manifests & Tags & First--last tag & Years & First & All\\
+\midrule
+\tablebody{systems}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Rendering and analysis}
+
+Two of the projects, Flux and Online Boutique, build their manifests with Kustomize. For these we run
+\texttt{kubectl kustomize} (kubectl 1.36.2 with Kustomize 5.8.1) on every top-level kustomization and
+analyze the output; YAML files that no kustomization references are not analyzed. The other five
+projects ship plain YAML, which we analyze as it is. We run kube-linter 0.8.3 with all built-in checks
+and an empty configuration, so a project's own kube-linter settings do not change what is reported, and
+kube-score 1.20.0 with its default checks. A kube-score result counts as a finding when its grade is
+below OK and the check was not skipped. Every tag produced valid output for both tools
+(\fNValidTags{} of \nVersions).
+
+\subsection{Smell categories}
+
+The analyzers reported \nMappedChecks{} different checks at least once (\fChecksKL{} from kube-linter
+and \fChecksKS{} from kube-score). We mapped each check to one of four categories, seeded from the
+Kubernetes misconfiguration and configuration-smell literature~\cite{rahman2023k8s,sharma2016config}:
+\emph{security} (privileges, secrets and access), \emph{resource} (limits, requests, probes, replicas
+and scheduling), \emph{image} (image tags and pull policy) and \emph{hygiene} (namespaces, labels and
+other conventions). Table~\ref{tab:catmap} summarizes the map. We put \nOtherChecks{} checks, such as
+\path{no-node-affinity}, in an \emph{other} category because they do not describe a risky setting on
+their own, and leave their \nOther{} instances (\pOther{} of the \nInstancesAll{} instances before this
+exclusion) out of every result.
+The full map with a rationale per check is in \texttt{data/check\_categories.csv}.
+
+\begin{table}[t]
+\caption{Category map: number of checks per tool and typical checks (paraphrased)}
+\label{tab:catmap}
+\centering\scriptsize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}lrrL{0.58\columnwidth}@{}}
+\toprule
+Category & kube-linter & kube-score & Typical checks\\
+\midrule
+\tablebody{catmap}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Tracking smell instances}
+
+We identify a smell instance by the repository, the tool, the object's kind, namespace and name, and
+the check. If a check fires on several containers of one object, that is one instance. For every
+instance we store a presence string with one digit per tag, for example \texttt{1111000} for an
+instance present at the first four of seven tags. From these strings we read, for every pair of
+consecutive tags, whether an instance persisted, was removed, was introduced or reappeared.
+
+To classify a removal, the collection step records every object in the manifests at every tag, with or
+without smells. A removal is a deletion when the object is missing from the inventory at the next tag
+and a candidate fix otherwise. A missing inventory never counts as a fix. Two further guards come
+from problems we found in earlier runs. First, objects that look renamed (same kind and the same smells appearing as
+another object disappears) are flagged, not merged; \nRenameFlagged{} objects were flagged and none of
+them carries a counted fix. Second, a candidate fix can be an \emph{analyzer artifact}: kube-score's
+\path{pod-probes-identical} check stops comparing readiness and liveness probes once they use gRPC,
+so the warning disappears without any change to the probes. We set those removals apart.
+
+\subsection{Survival analysis}
+
+For RQ2 we treat each smell instance as a subject that is at risk from the release in which it first
+appears until it is removed, and censored at its project's last tag if it is still present. We estimate
+Kaplan--Meier survival curves~\cite{kaplan1958} per category and per system, with any removal as the
+event. Because deletions and fixes compete, we also estimate the cumulative incidence of a fix with
+deletion as a competing event (Aalen--Johansen~\cite{aalen1978}). Smell instances on the same object
+are not independent, since one deletion removes all of them, so we test category differences on
+object--category pairs rather than on instances, with a $\chi^2$ test of category against survival
+(\nCatObjUnits{} pairs present at the first tag, 4 categories, df${}=3$). We use two rules: a pair
+counts as surviving if \emph{any} of its instances survives, or only if \emph{all} of them do. The test
+compares survival at the last tag and ignores that follow-up lengths differ between systems; the
+Kaplan--Meier curves account for that.
+
+\subsection{Tracing changes to commits}
+
+For RQ3 we traced every candidate fix and every introduction on an existing object to the commit that
+caused it. For a transition between two tags, we ran \texttt{git log <from>..<to> -- <file>}, read the
+diffs, and recorded the commit, the configuration change, and one of six classes: fix, analyzer
+artifact, side effect of another change (a smell introduced by a change made for a different purpose),
+new object, object deleted, or persisting smell (for spot-checked instances that did not change). The
+file \texttt{data/rq3\_investigations.csv} holds \fNTraceRows{} rows, each with a link to the commit:
+\fRqChecked{} transitions and \fNTracePersist{} persisting smells. A script, \texttt{check\_rq3.py},
+re-checks every transition: the two tags must be consecutive, the instance must flip
+in the tracked data, and the commit must lie between the two tags. For deletions,
+\texttt{deletion\_commits.py} finds the commits that removed each deleted object.
+
+\subsection{Implementation}
+
+The pipeline is a small Python package (\texttt{kst}) with a shell script for collection. The
+collection step needs the network and takes about twenty minutes; it commits the raw analyzer reports
+and object inventories under \texttt{raw/}. The analysis step runs offline from \texttt{raw/} and
+writes every result table to \texttt{out/}. CI runs the \nTests{} unit tests and the offline analysis
+on every pull request and fails if \texttt{out/} differs from what the committed raw reports produce,
+so no file in \texttt{out/} can be edited by hand.
+
+% =====================================================================================
+\section{Results}\label{sec:results}
+
+\subsection{RQ1: Which smells occur, and do the two analyzers flag the same ones?}
+
+\para{Motivation.} Before following smells over time we need to know which smells there are. Because
+studies and CI checks often use one analyzer, we also ask how much the choice of analyzer changes the
+picture.
+
+\para{Approach.} We counted the \nInstances{} smell instances by category and tool. To compare the
+tools despite their different check names, we compared them on object--category pairs: a pair is
+flagged by a tool if any of its checks in that category fires on that object at any tag. We compare
+only object kinds that both tools analyze. kube-score does not score RBAC objects or ServiceMonitors,
+so the \fOvAllKindsDropped{} pairs on them would always count as kube-linter only; over all
+\fOvAllKinds{} pairs, agreement is \fPOvAllKinds.
+
+\para{Results.} \textit{Resource smells make up half of all instances.} Table~\ref{tab:rq1} shows
+\nCatResource{} resource instances (\pCatResource), \nCatSecurity{} security (\pCatSecurity),
+\nCatHygiene{} hygiene (\pCatHygiene) and \nCatImage{} image instances (\pCatImage). Resource is the
+largest category in all \fNSysResourceLargest{} systems, mostly missing resource limits, requests
+and probes. The single most frequent check is kube-linter's \fTopCheckA{} (\fTopCheckAN{} instances),
+followed by kube-score's \fTopCheckB{} (\fTopCheckBN) and \fTopCheckC{} (\fTopCheckCN). Two systems,
+Flux and Tekton Pipelines, have no hygiene smells at all.
+
+\begin{table}[t]
+\caption{RQ1: smell instances by category and tool, and object--category pairs flagged by kube-linter only (KL), both tools, or kube-score only (KS). Share is of all \nInstances{} instances; Agree is Both divided by all pairs in the category}
+\label{tab:rq1}
+\centering\scriptsize\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{@{}lrrrrrrrr@{}}
+\toprule
+& \multicolumn{4}{c}{Smell instances} & \multicolumn{4}{c}{Object--category pairs}\\
+\cmidrule(lr){2-5}\cmidrule(l){6-9}
+Category & KL & KS & All & Share & KL only & Both & KS only & Agree\\
+\midrule
+\tablebody{rq1}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{The two analyzers see different smells.} The kube-linter tool reports \nInstancesKL{} instances
+and kube-score \nInstancesKS, but the overlap is small: of the \nOverlapAll{} object--category pairs
+that either tool flags, both flag \nOverlapBoth{} (\pOverlapBoth). Without hygiene, agreement rises to
+\pOverlapBothNoHyg. The disagreement is systematic: hygiene is almost entirely kube-linter's
+(\nOvHygKL{} of \nOvHygAll{} pairs), because kube-score has few naming and labelling checks, and
+kube-linter never flags an image pair on its own, because only kube-score checks the image pull
+policy. Resource and security smells are where the tools agree best, although only kube-linter checks
+RBAC objects for security smells.
+
+\para{How we checked it.} The category map is our own construct, and we could only check it for
+consistency, not against independent human judgment. A large language model that did not see the map
+rated all \nMappedChecks{} checks and agreed on \fAgreeLlm{} of them (Cohen's
+$\kappa=\fKappaLlm$~\cite{cohen1960kappa}). Four further rating sheets, all made with AI assistance and
+labelled so in the repository, agree with the map at $\kappa$ between \fKappaMin{} and \fKappaMax.
+These sheets are not independent of the LLM rating (one agrees with it at
+$\kappa=\fKappaSheetLlmMax$). In
+the sheet with the lowest agreement, every disagreement moves a resource or other check into hygiene
+or resource; security and image agree completely. We return to this threat in
+Section~\ref{sec:threats}.
+
+\answer{1}{Resource smells are \pCatResource{} of the \nInstances{} smell instances and the largest
+category in every system. The two analyzers agree on only \pOverlapBoth{} of the object--category
+pairs they flag, so a study or CI check that uses one of them sees a different set of
+smells.}
+
+\subsection{RQ2: Do smells persist, and are removed smells fixed or deleted?}
+
+\para{Motivation.} If smells are fixed soon after an analyzer reports them, they are a small concern for
+maintenance. If they stay for years, they are technical debt in the configuration. In addition, a smell can
+disappear for reasons that have nothing to do with fixing it.
+
+\para{Approach.} We followed the \nBaseline{} instances present at each project's first tag to its last
+tag and estimated survival curves for all \nInstances{} instances. We classified each of the
+\nRemoved{} removals among all \nInstances{} instances, including removals of instances introduced
+after the first tag, as a deletion, a fix or an analyzer artifact. We repeated the main numbers without Istio and without Flux,
+because each of them dominates one result.
+
+\para{Results.} \textit{Smells are sticky.} Of the \nBaseline{} instances present at a project's first
+tag, \nSurvivors{} (\pSurvivors) are still present at its last tag, and no removed instance ever came
+back (\nReappeared{} reappearances over \nVersions{} tags). Fig.~\ref{fig:systems} shows the share of
+first-tag instances still present at each release. Bookinfo keeps all \nBaselineIstio{} of its
+first-tag instances; without it, survival is \pSurvNoIstio. In \fNSysAbove{} of the \nRepos{} systems,
+at least 85\% survive. The other two lose many smells at once: Knative Serving at one release in 2023
+and Flux at release \tFluxRemoval.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{gen/survival_systems.pdf}
+\caption{RQ2: share of each system's first-tag smell instances still present at every later release,
+dated by the release's minor version (x.y.0). Top: the systems that keep at least 85\%; bottom: the
+two that lose many smells at once (the y scales differ). Numbers in brackets are first-tag instances.}
+\label{fig:systems}
+\end{figure}
+
+\textit{Most removals are deletions.} Table~\ref{tab:rq2} breaks the \nRemoved{} removals down by
+system and cause. \nRemovedGone{} of them (\pRemovedGone) happened because the object was deleted, and
+all of these deletions come from \fNDeletionCommits{} commits. In Flux, commit \fDeletionCommitFlux{}
+removed the credentials-sync manifests and with them \nFluxGone{} smell instances; in Knative Serving,
+commit \fDeletionCommitServing{} consolidated the webhooks and deleted \nRemovedGoneNoFlux{}. Without
+Flux, deletions are \pRemovedGoneNoFlux{} of removals, so the share of deletions depends heavily on one
+project. Counted per object and category, \fRenderedGonePairs{} pairs lost smells through deletion and
+\fRenderedFixPairs{} through a fix (a pair counts under a cause if any of its instances was removed
+that way). Only \nRealFixes{} removals are real fixes, in \fNSysWithFix{} of
+the \nRepos{} systems, and \nArtifactFixes{} are analyzer artifacts.
+
+\begin{table}[t]
+\caption{RQ2 per system: instances present at the first tag and the share that survives to the last tag; removals of all \nInstances{} instances by cause; and introductions (on new objects in brackets)}
+\label{tab:rq2}
+\centering\scriptsize\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+System & First-tag & Survive & Removed & Deleted & Fixed & Artifact & Introduced\\
+\midrule
+\tablebody{rq2}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{Categories differ in removal, but mostly through deletions.} Fig.~\ref{fig:km} shows the
+Kaplan--Meier curves per category. After \fKmYears{} years, an estimated \fKmEndHygiene{} of hygiene
+smells are still present, against \fKmEndResource{} for resource, \fKmEndSecurity{} for security and
+\fKmEndImage{} for image smells. The step near three years is Flux's deletion. On object--category
+pairs the difference is significant under both rules ($\chi^2=\xCatObj$, \pCatObjTest, Cram\'er's
+$V=\vCatObj$ when a pair survives if any instance survives; $\chi^2=\xCatObjAll$, \pCatObjAllTest,
+$V=\vCatObjAll$ when all must survive), but the effect is small to moderate. Without Flux
+(\fChiNoFluxN{} pairs), only the second rule gives a significant difference ($\chi^2=\fChiNoFluxAll$,
+\fChiNoFluxAllP; the first gives $\chi^2=\fChiNoFluxAny$, \fChiNoFluxAnyP). When we count only fixes and
+treat deletion as a competing event, the picture changes: \fCifFixSecurity{} of security smells are
+fixed within \fKmYears{} years and \fCifFixResource{} of resource smells, while no image or hygiene
+smell is ever fixed. Image smells disappear only when their objects are deleted
+(\fCifDelImage{} of them).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{gen/km_category.pdf}
+\caption{RQ2: Kaplan--Meier estimate of the share of smell instances still present, by years since the
+instance first appeared and by category; any removal is the event. The y axis starts at 0.5.}
+\label{fig:km}
+\end{figure}
+
+\textit{Fixed smells are old.} Of the \nRealFixes{} fixed smells, \nFixAtBaseline{} were already present
+at the first tag, so their true age is unknown and every age we report is a lower bound. Measured from
+the first tag, the median fixed smell was \yFixMedian{} years old (\yFixCommitMedian{} years when we
+date the fix by its commit rather than its release), and only \nFixWithinYear{} were fixed within a
+year.
+
+\para{How we checked it.} We ran the analysis twice: on the files as stored in the repository, as in our
+earlier milestones (tag \texttt{milestone-3-data}), and on rendered manifests. On stored files the
+headline numbers barely move: survival is \fStoredSurv{} against \fRenderedSurv, and deletions are
+\fStoredGone{} of removals against \fRenderedGone. Per object and category, however, stored files make
+deletions and fixes look equally common (\fStoredGonePairs{} and \fStoredFixPairs{} pairs), while
+rendered manifests show deletions ahead (\fRenderedGonePairs{} against \fRenderedFixPairs). The
+difference comes from Flux, whose controller \texttt{Deployment}s only exist
+after rendering (\fRcFluxStored{} instances stored, \fRcFluxRendered{} rendered), and from an Online
+Boutique file that its kustomization comments out (\fRcMsdStored{} against \fRcMsdRendered{}); the
+other \fRcSame{} systems are identical. For Flux, an earlier rendering script, written separately from
+the pipeline's renderer (pull request \pr{15}, not merged), gave the same \fRcFluxRendered{} instances
+and \nFluxGone{} deletions. A manual spot check of \fNSpot{} sampled transitions on stored files
+confirmed \fNSpotConfirmed; the one miss was the gRPC probe change, which is how we found the analyzer
+artifact. Analyzer versions are pinned, so no removal comes from an analyzer upgrade.
+
+\answer{2}{Smells persist: \pSurvivors{} of first-tag instances survive to the last release and none
+reappears. When a smell disappears, its object was usually deleted (\pRemovedGone{} of removals, made
+by two commits); only \nRealFixes{} removals are fixes. Security smells are the ones that get fixed
+(\fCifFixSecurity{} within \fKmYears{} years); image and hygiene smells never are.}
+
+\subsection{RQ3: Which changes make smells appear and disappear?}
+
+\para{Motivation.} Counts show that few smells are fixed; they do not show why. Knowing which changes
+remove and add smells tells maintainers where smells come from and tells tool builders which warnings
+developers act on.
+
+\para{Approach.} We traced all \fNCandidateFixes{} candidate fixes and all \fNIntroExisting{}
+introductions on existing objects to commits, as described in Section~\ref{sec:design}, and looked at
+three cases in detail.
+
+\para{Results.} \textit{Fixes come from a few commits, mostly security changes.} Of the
+\fNCandidateFixes{} candidate fixes, \nArtifactFixes{} are analyzer artifacts from one Online Boutique
+commit that switched its probes to native gRPC. The remaining \nRealFixes{} fixes come from \fNFixCommits{} commits
+(Table~\ref{tab:fixes}), and the four largest account for \fNTopFourFixes{} of them. All
+\nRealFixSecurity{} security fixes add a security setting: a dedicated service account, a read-only
+root file system, an explicit user or group ID, or narrower RBAC rules. The \nRealFixResource{}
+resource fixes are Knative Serving adding probes and pod anti-affinity. kube-prometheus fixed one smell
+at a time in \fNKpFixCommits{} commits. Five of them, all titled as CI fixes, added \texttt{runAsGroup}
+to a pod within two days in May 2024; the project runs the kubescape scanner in CI, which suggests
+that the scanner prompted them. The other two regenerated the manifests. Tekton Pipelines' commit
+\texttt{d56c192}, which makes the root file system read-only in its controllers and webhook, states its
+reason in the message: to increase security and to avoid being flagged by scanners.
+
+\begin{table}[t]
+\caption{RQ3: commits behind the \nRealFixes{} fixes (kube-prometheus's \fNKpFixCommits{} single-fix commits grouped)}
+\label{tab:fixes}
+\centering\scriptsize\setlength{\tabcolsep}{2.4pt}
+\begin{tabular}{@{}llrlL{0.38\columnwidth}@{}}
+\toprule
+System & Commit & Fixes & Category & Checks\\
+\midrule
+\tablebody{fixcommits}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textit{New smells arrive with new objects and with changes made for other reasons.} Of the
+\nIntroduced{} introductions, \nIntroducedNew{} came with a new object, such as a new controller in
+Tekton Pipelines. We traced all \fNIntroExisting{} introductions on existing objects:
+\fNIntroSideEffect{} came from \fNIntroSideEffectCommits{} commits that changed the configuration for
+another reason (Cases 1 and 2), and the other two appeared when a new \texttt{Service} began to select
+an existing \texttt{Deployment}, which turns on kube-score's cross-object checks.
+
+\textit{Case 1: an Argo CD release fixes two smells and adds twelve.} We study Argo CD at
+\texttt{v2.7.18} and \texttt{v2.8.21}, the latest patches of minors 2.7 and 2.8. Tag \texttt{v2.8.21}
+contains both a fix from May 2023 and a security patch from May 2024, so both fall into the same
+transition. The fix, commit \texttt{228310d}, set \texttt{readOnlyRootFilesystem} on the Redis
+container and removed a smell that both tools had flagged (one instance each). The patch for advisory
+GHSA-9766-5277-j5hr turned on Redis authentication. It passed the Redis password to four workloads
+through an environment variable read from a secret, let the Redis role read secrets and added an init
+container; together these changes introduced ten smell instances on five objects. Two more commits
+added one smell each: one removed the egress rules from the Redis \texttt{NetworkPolicy}, and one let
+the server's \texttt{ClusterRole} create jobs and workflows. Here a security fix raised the warning
+count.
+
+\textit{Case 2: Bookinfo drops a setting and gains ten warnings.} In Istio 1.19, commit
+\texttt{21f4509} removed \texttt{runAsUser: 1000} from ten Bookinfo \texttt{Deployment}s. The commit
+message explains why: OpenShift rejects fixed user IDs such as 1000, so the images were changed to run
+as user 1000 themselves. The containers still run as a non-root user, but kube-linter only sees the
+manifest, so \path{run-as-non-root} now fires on all ten. These smells are side effects of a change
+that kept the containers non-root with the current images; the guarantee moved from the manifest to
+the image.
+
+\textit{Case 3: Online Boutique fixes ten smells by reorganizing.} The largest fix in our data, and
+the exception to the pattern of deliberate security changes, is commit \texttt{20585fa} (April 2024), which gave every service of Online Boutique its own
+\texttt{ServiceAccount} instead of the default one. Dedicated accounts already existed as an optional
+Kustomize component; the commit, titled a refactoring of Kustomize components, removed that component
+and moved the accounts into the default manifests. The smells went away because the configuration was
+reorganized, not because someone set out to remove a warning.
+
+\para{How we checked it.} Every candidate fix and every introduction on an existing object has a
+traced commit. \texttt{check\_rq3.py} re-checks the \fRqChecked{} traced transitions against the
+rendered data and git history. Of these, \fRqPass{} match the rendered data, and the other
+\fRqStoredOnly{} refer to objects that exist only in unrendered files (Flux patch fragments and the
+commented-out Online Boutique file); none fails. Rendering also adds \fNDraftRows{} transitions, all
+Flux deletions and new objects, which do not enter the fix and introduction counts above; their
+traces are an AI-assisted draft, kept in a separate file and labelled so. One coder classified each
+traced row. We planned a second coder for a random sample of \fNRecodeRows{} rows, but this recoding
+was not done, so the classes are one coder's reading, with the evidence link for every row.
+
+\answer{3}{Fixes are rare and come from \fNFixCommits{} commits, four of which account for
+\fNTopFourFixes{} of the \nRealFixes{} fixes; all change security, probe or anti-affinity settings.
+New smells come with new objects or as side effects of commits made for other reasons, including a
+security fix.}
+
+% =====================================================================================
+\section{Discussion}\label{sec:discussion}
+
+\subsection{Why do smells stay?}
+
+Several explanations fit the stickiness we observe. The first is that the smells are not problems in
+context. Two of our systems are samples, and their manifests are kept short on purpose; resource
+checks such as ephemeral storage limits are opinions about production use that a sample does not
+need. The second is that projects judge their configuration with other scanners. None of the
+\nRepos{} projects uses kube-linter or kube-score ignore annotations at any tag, but at least two of
+them check their manifests with another scanner in CI: kube-prometheus fails its build when
+kubescape's risk score is too high and has kept an exception file for it since 2022, and Argo CD runs
+Snyk's infrastructure-as-code test on its install manifests in a scheduled job, with a policy file. Five of the kube-prometheus fix commits are labelled as CI
+fixes, and Tekton Pipelines' \texttt{d56c192} names a scanner as its reason, so scanners do drive some
+fixes. A smell that a project's own scanner does not report, or has accepted, is unlikely to be
+fixed because kube-linter or kube-score reports it. A third explanation is cost: changing a security context can break an image that expects to
+run as root, and the Bookinfo case shows that even a safe change interacts with the platform. This
+may explain why fixes cluster in a few commits rather than in everyday changes.
+
+\subsection{Deletion is not fixing}
+
+The difference between a fix and a deletion is the main methodological lesson. A study that counts
+warnings per release would see Flux's release \tFluxRemoval{} as a large cleanup, when the project
+removed a feature. This matches what Tufano et al.\ found for code smells, which mostly disappear as a
+side effect of other changes~\cite{tufano2017smell}, but in configuration the effect is stronger
+because a whole object, with all of its smells, goes at once. Researchers who measure configuration
+quality over time should track instances, keep an inventory of objects, and report deletions
+separately from fixes.
+
+\subsection{Implications}
+
+\para{For maintainers.} Fixes concentrate on security settings, and security is, with resource, where
+the two tools agree most on the object kinds both analyze; only kube-linter checks RBAC objects. A team that adopts an analyzer in CI could start with those checks and
+expect new warnings when it hardens a deployment, as the Argo CD case shows. Because the tools agree
+on only \pOverlapBoth{} of pairs, running both, or choosing checks deliberately, gives a fuller view
+than one tool's defaults.
+
+\para{For researchers.} Our stored and rendered runs reached different conclusions on whether fixes or
+deletions dominate per object. Manifests that use overlays should be rendered before analysis, and
+unreferenced files left out. Tool choice also matters: a category-level result from one analyzer may
+not hold for another.
+
+\para{For tool builders.} Two of our findings point at the analyzers themselves. kube-score's probe
+check stops comparing probes once they use gRPC, which produces disappearances that look like fixes.
+kube-linter's \path{run-as-non-root} check cannot see that the image sets a non-root user, which
+produces new warnings for a safe change. Shared check identifiers across tools would also make
+results comparable.
+
+% =====================================================================================
+\section{Threats to Validity}\label{sec:threats}
+
+\para{\textbf{Construct validity.}} Our categories are a construct we built. No independent human
+rating of the map exists: the blind LLM rating agrees with it at $\kappa=\fKappaLlm$, and four
+AI-assisted sheets at \fKappaMin{} to \fKappaMax, but these are not human judgments. To limit the
+consequence, we recounted the share of first-tag instances that were fixed, per category, under each
+of \fSensSheetN{} category maps: ours, the LLM rating and the four AI-assisted sheets. This is a raw
+share, so it differs slightly from the cumulative incidence in Section~\ref{sec:results}. Security
+keeps the highest share under all six: at least \fSensSheetSecMin{} of first-tag security instances
+are fixed, against at most \fSensSheetOtherMax{} in any other category. Security also stays ahead
+when we move any one fixed security check to resource (\fSensMoveSecMin{} against
+\fSensMoveOtherMax) and when we drop any one system (\fSensDropSecMin{} against \fSensDropOtherMax). A fix is defined as a removal
+whose object remains; a removal caused by the analyzer could still be counted as a fix, which is why
+we traced every fix to a commit and set aside the \nArtifactFixes{} artifacts. Renamed objects could
+look like a deletion and an introduction; we flag likely renames, and none affects a counted fix.
+kube-score's cross-object checks can make a smell appear on an object that did not change, as in the
+two introductions caused by a new \texttt{Service}; we count these as introductions on existing
+objects.
+
+\para{\textbf{Internal validity.}} We sample one tag per minor release, so a smell that is fixed and
+re-added between two minors stays invisible; the \nVersions{} tags cover every minor in the study
+period, which makes this less likely but not impossible. Ages are lower bounds because
+\nFixAtBaseline{} of \nRealFixes{} fixed smells already existed at the first tag. The RQ3 classes were
+assigned by one coder per row, and the planned second coding was not done; every row links to its
+commit, and \texttt{check\_rq3.py} confirms every transition that exists in the rendered data, so the
+evidence can be re-read. Smell instances on one
+object are dependent, so we tested categories on object--category pairs. That test ignores the
+different follow-up lengths, and without Flux only its stricter rule remains significant, so we treat
+the category difference as weaker evidence than the fix incidence. We date each tag by its x.y.0
+release, but a tag also contains later backports, as the Argo CD case shows, so ages and the dates in
+Fig.~\ref{fig:systems} are approximate. For two kube-prometheus fixes the traced commit regenerates
+the manifests; the change that caused the fix lies in the generator's source.
+
+\para{\textbf{External validity.}} Seven projects that ship plain or Kustomize manifests cannot
+represent Helm-based or generated configuration. Two of them are samples, whose manifests may be
+maintained less carefully than production ones. Two projects drive two results, so we report survival
+without Istio (\pSurvNoIstio) and the deletion share without Flux (\pRemovedGoneNoFlux).
+
+\para{\textbf{Reliability.}} The analyzer and renderer versions are pinned and checksum-verified, raw
+reports are committed, and CI rebuilds every table and fails on any change. We used AI assistance in
+parts of the work and disclose it: an LLM (Claude Opus 5.5) produced the blind category rating
+(pull request \pr{19}); the other category sheets and the \fNDraftRows{}-row draft of rendering-only traces were
+made with AI assistance and are labelled so; Claude Code assisted with code, with this text, and with
+the RQ3 traces of pull requests \pr{17} and \pr{23}, each of which \texttt{check\_rq3.py} verifies against git.
+
+% =====================================================================================
+\section{Conclusion}\label{sec:conclusion}
+
+We followed \nInstances{} configuration smell instances in \nRepos{} open-source projects across
+\nVersions{} releases. Resource smells are half of them, and kube-linter and kube-score agree on only
+\pOverlapBoth{} of the object--category pairs they flag. The smells are sticky: \pSurvivors{} of those
+present at a project's first studied release are still present at its last, and none of the removed ones
+comes back. When a smell disappears, it is usually because its object was deleted (\pRemovedGone{} of
+removals). The \nRealFixes{} fixes come from \fNFixCommits{} commits, mostly security changes, while
+new smells on existing objects come mostly from commits made for other reasons. Rendering the
+manifests changed one of our conclusions. Measuring configuration quality by warning
+counts therefore overstates how much gets cleaned up. Future work should add Helm charts with
+documented values, a third analyzer, commit-level sampling, and the human validation of the category
+map and RQ3 coding that this study still lacks.
+
+\section*{Reproducibility package}
+
+All code, data and scripts are at \repo{} (tag \finaltag). \texttt{data/repos.json} and
+\texttt{data/versions.csv} give the studied tags and commits; \texttt{tools/install.sh} installs the
+pinned analyzers and kubectl; \texttt{make all} recollects every tag, and \texttt{python3 -m kst}
+reruns the analysis offline from the committed \texttt{raw/}. \texttt{scripts/final\_numbers.py}
+regenerates every number, table and figure in this paper; the README maps each of them to its
+command. The environment was Fedora 44 with Python 3.14.10 and PyYAML 6.0.3.
+
+\section*{Member contributions}
+
+Table~\ref{tab:contrib} lists each member's parts.
+All pull requests were reviewed by the team, checked by CI and then merged.
+
+\begin{table}[h]
+\caption{Member contributions (pull requests in the repository)}
+\label{tab:contrib}
+\centering\scriptsize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}L{0.22\columnwidth}L{0.74\columnwidth}@{}}
+\toprule
+Member & Contributions\\
+\midrule
+Rohan Muslekar & Project selection and release tags; collection pipeline and object inventory; integration runs (\pr{16}, \pr{32}); rendering check (\pr{15}, not merged); RQ3 tracing of fixes (\pr{17}); report generators and statistics (\pr{25}, \pr{31}, \pr{35}, \pr{36}); writing and editing the reports\\
+Ankit Suman & Analyzer runs and normalization, rendered-input support (\pr{14}); CI that reruns the analysis (\pr{2}); output validation; stored-versus-rendered comparison (\pr{30}); reproduction checks\\
+Yasaminzahra Valitabar & Instance tracking and its tests (\pr{3}); category map and agreement tooling (\pr{11}); rename detection (\pr{12}); Kaplan--Meier curves and exclusion runs (\pr{26})\\
+Bayan Sayyadifar & Tool overlap and result tables; spot check; RQ3 investigation and cases (\pr{7}); commit tracing of the fixes in the stored-manifest data (\pr{13}); recode sample and agreement script (\pr{27})\\
+Seyedeh Rojan Razavi & Methodology, validity and reproduction documents (\pr{4}, \pr{5}, \pr{6}); Kustomize renderer \texttt{kst/render.py} (\pr{20}) and rendering as the default (\pr{28})\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}
