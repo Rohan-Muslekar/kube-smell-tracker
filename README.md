@@ -29,6 +29,41 @@ python3 scripts/report_numbers.py --out DIR  # every number, table and the figur
 `report_numbers.py` reads the rendering check from commit 1e314b0 (PR #15) with `git show`, so
 run `git fetch origin pull/15/head` first in a fresh clone.
 
+## Reproduce the final report
+
+The final report is [`milestones/final/final-report.pdf`](milestones/final/final-report.pdf), built
+from the commit tagged `final-report`. Every number, table and figure in it comes from one script:
+
+```bash
+git checkout final-report
+git fetch origin pull/15/head          # the rendering check that report_numbers.py reads
+./tools/install.sh && make all         # only needed for the clones in work/ (fix dates, deletion commits)
+python3 scripts/final_numbers.py --out gen
+```
+
+`final_numbers.py` runs `scripts/report_numbers.py --out gen` first, then writes `gen/final.tex`
+(the extra numbers, one `\newcommand` each), `gen/final-tables/*.tex` and `gen/km_category.pdf`. It
+also runs `scripts/check_rq3.py`, `scripts/deletion_commits.py` and the test suite, and reads the
+stored (unrendered) run with `git show milestone-3-data:out/instances.csv`. The report's LaTeX only
+`\input`s these files.
+
+| In the report | Generated file | Data it is computed from |
+|---|---|---|
+| Numbers in the text | `gen/numbers.tex`, `gen/final.tex` | `out/`, `data/`, `results/` |
+| Fig. 1 (overview) | drawn in the LaTeX source | |
+| Table I (systems) | `gen/final-tables/systems.tex` | `data/repos.json`, `data/minor_dates.csv`, `out/instances.csv`, `results/render_comparison.csv` |
+| Table II (category map) | `gen/final-tables/catmap.tex` | `data/check_categories.csv` |
+| Table III (RQ1) | `gen/final-tables/rq1.tex` | `out/instances.csv`, `out/overlap_summary.csv` |
+| Fig. 2 (survival per system) | `gen/survival.pdf` (`scripts/survival.py`) | `out/instances.csv`, `data/minor_dates.csv` |
+| Table IV (RQ2) | `gen/final-tables/rq2.tex` | `out/instances.csv` |
+| Fig. 3 (Kaplan-Meier by category) | `gen/km_category.pdf` | `out/km_by_category.csv` |
+| Table V (RQ3 fix commits) | `gen/final-tables/fixcommits.tex` | `out/instances.csv`, `data/rq3_investigations.csv` |
+| Category sensitivity (Section VI) | `gen/final.tex` (`Sens*`) | `results/category_sensitivity.csv` (`scripts/category_sensitivity.py`) |
+| Category agreement ($\kappa$) | `gen/final.tex` (`Kappa*`) | `results/category_validation_*/` (`python3 -m kst.category_validation`) |
+
+The versions of the studied systems are in `data/versions.csv` (tag, commit and commit date of all
+123 tags). The figures need matplotlib (3.11.2 was used).
+
 ## Continuous integration
 
 The workflow in `.github/workflows/ci.yml` runs automatically on pushes
@@ -88,6 +123,7 @@ kube-linter `dangling-servicemonitor` reports for kube-prometheus v0.12.0 still 
 | Python | 3.14.10 (3.14.8 for the Milestone 3 runs); the analysis (`python3 -m kst`) uses the standard library only, `RENDER=1` needs PyYAML 6.0.3, tests need pytest 9.1.1 |
 | kubectl | v1.36.2 with kustomize v5.8.1, for rendering (`RENDER=1`, the default); `tools/install.sh` downloads it into `tools/bin` and checks its SHA-256 |
 | git / jq / bash | 2.56.0 / 1.8.1 / 5.3.9 |
+| matplotlib | 3.11.2, for the figures (`scripts/survival.py`, `scripts/final_numbers.py`) |
 
 Both analyzers report `development` from their `version` subcommand when built with
 `go install`. `tools/install.sh` prints the module version from `go version -m` instead.
