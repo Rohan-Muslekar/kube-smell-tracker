@@ -304,6 +304,8 @@ def compute(skip_tests=False):
     m["NIntroSideEffectCommits"] = str(len(side))
     m["NTraceRows"] = str(len(trace))
     m["NTracePersist"] = str(sum(t["transition"] == "persisted" for t in trace))
+    n_fix = sum(int(r["removed"]) for r in cand if (r["tool"], r["check"]) not in ARTIFACT_CHECKS)
+    m["PFixOfRemovals"] = pct(n_fix, sum(int(r["removed"]) for r in inst))
 
     # RQ1 overlap over every object kind. out/overlap_summary.csv (Table III) keeps only kinds that
     # kube-score analyzes; the pairs it drops (RBAC objects, ServiceMonitors) are kube-linter only.

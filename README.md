@@ -1,56 +1,45 @@
 # kube-smell-tracker
 
-Artifact for *Tracking the Lifecycle of Kubernetes Configuration Smells Across Versions*
-(ENGR 5570G, Group 4). It runs two static analyzers over the Kubernetes manifests of seven
-open-source projects at every minor release since late 2022 (123 tags; Milestone 2 used five
-tags per project). Each smell instance is then followed from tag
-to tag and labelled introduced, persisted, removed or reappeared.
+Reproducibility package for *Tracking the Lifecycle of Kubernetes Configuration Smells Across
+Versions* (ENGR 5570G, Group 4). It runs two static analyzers, kube-linter and kube-score, over
+the Kubernetes manifests of seven open-source projects at every minor release since late 2022
+(123 tags), follows each smell instance from tag to tag, and separates fixed smells from smells
+whose object was deleted. The submitted version is the git tag `final-report`.
 
-## Reproduce
+## What is in this package
 
-```bash
-./tools/install.sh          # builds the pinned analyzers and fetches the pinned kubectl into tools/bin
-make all                    # clones repos into work/, runs both analyzers, writes raw/ and out/
-python3 -m pytest           # unit and pipeline tests
-```
+| Item | Where |
+|---|---|
+| The report | [`milestones/final/final-report.pdf`](milestones/final/final-report.pdf) |
+| Code and scripts | `kst/` (the pipeline), `scripts/` (collection, figures, checks, report numbers), `tests/` |
+| Data | `raw/` (analyzer reports and object inventories for every tag), `out/` (tracked smell instances), `data/` (systems, tags, category map, RQ3 commit traces, spot check), `results/` (validation and sensitivity runs) |
+| Versions of the systems studied | `data/versions.csv` (tag, commit SHA and commit date of all 123 tags) and `data/repos.json` (repositories, manifest paths, selection criteria, excluded candidates) |
+| Dependencies | `requirements.txt` (Python packages), `tools/install.sh` (pinned kube-linter, kube-score and kubectl, checked by SHA-256), [Environment](#environment-used-for-the-committed-outputs) |
+| How to reproduce the tables and figures | the next section |
 
-`make all` runs `./scripts/collect.sh` and then `python3 -m kst`, which rebuilds `raw/` and
-`out/`. Re-running only the analysis on the committed `raw/` needs no network: `python3 -m kst`.
-The other results come from these scripts, which read the clones `make all` leaves in `work/`:
+## Reproduce the report's tables and figures
 
-```bash
-python3 scripts/minor_dates.py   # data/minor_dates.csv: the x.y.0 date of each study tag's minor
-python3 scripts/survival.py      # results/survival.csv and .pdf: survival per system over time
-python3 scripts/check_rq3.py     # every traced commit lies between the two tags of its transition
-python3 scripts/deletion_commits.py  # the commits that delete manifest files where objects are deleted
-python3 scripts/report_numbers.py --out DIR  # every number, table and the figure in the Milestone 3 report
-```
-
-`report_numbers.py` reads the rendering check from commit 1e314b0 (PR #15) with `git show`. The tag
-`render-check-m3` points to that commit, so a fresh clone already has it.
-
-## Reproduce the final report
-
-The final report is [`milestones/final/final-report.pdf`](milestones/final/final-report.pdf), built
-from the commit tagged `final-report`. Every number, table and figure in it comes from one script:
+Every number, table and figure in the report comes from one script, run on the committed data.
+It needs Python 3 (3.14.10 was used) and git, and the network only for `make clones`.
 
 ```bash
+git clone https://github.com/Rohan-Muslekar/kube-smell-tracker.git && cd kube-smell-tracker
 git checkout final-report
 python3 -m pip install -r requirements.txt
-make clones                            # clones the 7 systems into work/ (git history only, no analysis)
-python3 scripts/final_numbers.py --out gen
+make clones                                  # clones the 7 systems into work/ (git history only)
+python3 -m kst                               # optional: rebuilds out/ from raw/; out/ does not change
+python3 scripts/final_numbers.py --out gen   # writes every number, table and figure into gen/
 ```
 
 `make clones` only clones; it does not rerun the analyzers or touch `raw/` and `out/`. The scripts
-read git history from the clones (fix dates, deletion commits, the RQ3 checks). `make all`
-recollects everything instead, which needs the pinned tools (`./tools/install.sh`) and about twenty
-minutes.
+read git history from the clones (fix dates, deletion commits, the RQ3 checks).
 
 `final_numbers.py` runs `scripts/report_numbers.py --out gen` first, then writes `gen/final.tex`
-(the extra numbers, one `\newcommand` each), `gen/final-tables/*.tex`, `gen/km_category.pdf` and
-`gen/survival_systems.pdf`. It also runs `scripts/check_rq3.py`, `scripts/deletion_commits.py` and
-the test suite, and reads the stored (unrendered) run with `git show milestone-3-data:out/instances.csv`.
-The report's LaTeX only `\input`s these files, so no number in it is typed by hand.
+(the numbers in the text, one `\newcommand` each), `gen/final-tables/*.tex` (the table rows, readable
+as plain text), `gen/km_category.pdf` and `gen/survival_systems.pdf`. It also runs
+`scripts/check_rq3.py`, `scripts/deletion_commits.py` and the test suite, and reads the run on
+unrendered files with `git show milestone-3-data:out/instances.csv`. The report uses these files
+as they are, so no number in it is typed by hand.
 
 | In the report | Generated file | Data it is computed from |
 |---|---|---|
@@ -59,16 +48,47 @@ The report's LaTeX only `\input`s these files, so no number in it is typed by ha
 | Table I (systems) | `gen/final-tables/systems.tex` | `data/repos.json`, `data/minor_dates.csv`, `out/instances.csv`, `results/render_comparison.csv` |
 | Table II (category map) | `gen/final-tables/catmap.tex` | `data/check_categories.csv` |
 | Table III (RQ1) | `gen/final-tables/rq1.tex` | `out/instances.csv`, `out/overlap_summary.csv` |
-| Overlap over all object kinds, category test without Flux | `gen/final.tex` (`OvAllKinds*`, `ChiNoFlux*`) | `out/instances.csv` |
 | Fig. 2 (survival per system) | `gen/survival_systems.pdf` | `out/instances.csv`, `data/versions.csv`, `data/minor_dates.csv` |
 | Table IV (RQ2) | `gen/final-tables/rq2.tex` | `out/instances.csv` |
 | Fig. 3 (Kaplan-Meier by category) | `gen/km_category.pdf` | `out/km_by_category.csv` |
 | Table V (RQ3 fix commits) | `gen/final-tables/fixcommits.tex` | `out/instances.csv`, `data/rq3_investigations.csv` |
-| Category sensitivity (Section VI) | `gen/final.tex` (`Sens*`) | `results/category_sensitivity.csv` (`scripts/category_sensitivity.py`) |
+| Table VI (reliability checks) | `gen/final.tex` | the rows below |
+| Overlap over all object kinds, category test without Flux | `gen/final.tex` (`OvAllKinds*`, `ChiNoFlux*`) | `out/instances.csv` |
+| Stored versus rendered manifests | `gen/final.tex` (`Stored*`, `Rendered*`, `Rc*`) | `out/instances.csv`, `milestone-3-data:out/instances.csv`, `results/render_comparison.csv` |
+| Category sensitivity | `gen/final.tex` (`Sens*`) | `results/category_sensitivity.csv` (`scripts/category_sensitivity.py`) |
 | Category agreement ($\kappa$) | `gen/final.tex` (`Kappa*`) | `results/category_validation_*/` (`python3 -m kst.category_validation`) |
+| RQ3 trace checks | `gen/final.tex` (`Rq*`) | `data/rq3_investigations.csv`, `scripts/check_rq3.py` |
 
-The versions of the studied systems are in `data/versions.csv` (tag, commit and commit date of all
-123 tags). `requirements.txt` pins the Python packages (the figures need matplotlib).
+Checked on 2026-12-13 in a fresh clone of the repository: `make clones` (under a minute),
+`python3 -m kst` (`out/` unchanged) and `scripts/final_numbers.py` (tests pass) produced
+`gen/final.tex`, `gen/numbers.tex` and every table file byte for byte as used in the report.
+
+## Recollect the data from scratch
+
+This reruns the analyzers on every tag and rewrites `raw/` and `out/`. It needs Go, the network and
+about twenty minutes.
+
+```bash
+./tools/install.sh          # builds the pinned analyzers and fetches the pinned kubectl into tools/bin
+make all                    # clones repos into work/, runs both analyzers, writes raw/ and out/
+python3 -m pytest           # unit and pipeline tests
+```
+
+`make all` runs `./scripts/collect.sh` and then `python3 -m kst`. Re-running only the analysis on
+the committed `raw/` needs no network: `python3 -m kst`. These scripts produce the intermediate
+results that `final_numbers.py` reads; they need the clones in `work/`:
+
+```bash
+python3 scripts/minor_dates.py   # data/minor_dates.csv: the x.y.0 date of each study tag's minor
+python3 scripts/survival.py      # results/survival.csv: survival per system over time
+python3 scripts/check_rq3.py     # every traced commit lies between the two tags of its transition
+python3 scripts/deletion_commits.py  # the commits that delete manifest files where objects are deleted
+python3 scripts/category_sensitivity.py  # results/category_sensitivity.csv
+python3 scripts/report_numbers.py --out DIR  # numbers and tables shared with final_numbers.py
+```
+
+`report_numbers.py` reads an earlier rendering check from commit 1e314b0 (PR #15) with `git show`.
+The tag `render-check-m3` points to that commit, so a fresh clone already has it.
 
 ## Continuous integration
 
@@ -152,15 +172,15 @@ patch. Where Milestone 2 sampled a minor, its tag is kept. To regenerate one rep
 python3 -m kst.select_tags work/<repo> 2022-10-22 --all --until 2026-10-22 --keep <tags_milestone2...>
 ```
 
-| System | Tags |
-|---|---|
-| microservices-demo | 6 |
-| kube-prometheus | 8 |
-| argo-cd | 16 |
-| flux2 | 16 |
-| istio | 16 |
-| serving | 15 |
-| pipeline | 46 |
+| Repository (`data/` name) | Name in the report | Tags |
+|---|---|---|
+| microservices-demo | Online Boutique | 6 |
+| kube-prometheus | kube-prometheus | 8 |
+| argo-cd | Argo CD | 16 |
+| flux2 | Flux | 16 |
+| istio | Bookinfo (Istio's sample application) | 16 |
+| serving | Knative Serving | 15 |
+| pipeline | Tekton Pipelines | 46 |
 
 Milestone 2 used the latest patch of five minor releases, evenly spaced over the same minors
 (`python3 -m kst.select_tags work/<repo> 2022-10-22`). Its data and outputs are preserved at the
